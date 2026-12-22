@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Голосовой блокнот</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { background: #121212; color: #fff; margin: 0; padding: 12px; max-width: 700px; margin-inline: auto; }
+
+  .top-bar { display: flex; gap: 8px; margin-bottom: 12px; }
+  select, button, input, textarea { font-size: 16px; border-radius: 10px; border: 1px solid #333; background: #1e1e1e; color: #fff; }
+  select { padding: 10px; font-weight: bold; }
+  .btn-top { padding: 10px 14px; cursor: pointer; font-weight: 600; }
+  .btn-stop { background: #b71c1c; border-color: #b71c1c; }
+  .btn-edit-toggle { margin-left: auto; background: #2a2a2a; }
+  .btn-edit-toggle.active { background: #0066cc; border-color: #0066cc; }
+
+  /* НОВОЕ: окно быстрого ввода — всегда видно */
+  .quick-input { display: flex; gap: 8px; margin-bottom: 14px; }
+  .quick-input input { flex: 1; padding: 14px; font-size: 18px; }
+  .btn-speak-now { background: #1b5e20; border-color: #1b5e20; padding: 0 18px; font-weight: bold; cursor: pointer; font-size: 18px; }
+  .btn-add-now   { background: #0066cc; border-color: #0066cc; padding: 0 18px; font-weight: bold; cursor: pointer; font-size: 18px; }
+
+  .edit-panel { display: none; background: #1a1a1a; padding: 12px; border-radius: 12px; border: 1px solid #333; margin-bottom: 14px; }
+  .edit-panel.show { display: block; }
+  .backup-row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .backup-row button { flex: 1; padding: 10px; font-size: 14px; cursor: pointer; min-width: 140px; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+  .card { position: relative; display: flex; }
+  .speak-btn {
+    flex: 1; min-height: 76px; padding: 16px; font-size: 20px; font-weight: 600;
+    line-height: 1.3; text-align: left; background: #1e1e1e; border: 2px solid #333;
+    border-radius: 14px; color: #fff; cursor: pointer;
+    transition: background 0.1s, border-color 0.1s;
+  }
+  .speak-btn:active, .speak-btn.speaking { background: #004d99; border-color: #3399ff; }
+
+  .del-btn {
+    display: none; width: 54px; margin-left: 6px; background: #3a1515;
+    border: 2px solid #b71c1c; color: #ff6b6b; font-size: 20px; font-weight: bold;
+    border-radius: 14px; cursor: pointer;
+  }
+  body.edit-mode .del-btn { display: block; }
+</style>
+</head>
+<body>
+
+  <div class="top-bar">
+    <select id="langSelect">
+      <option value="ru-RU">🇷🇺 RU</option>
+      <option value="en-US">🇺🇸 EN</option>
+    </select>
+    <button class="btn-top btn-stop" onclick="stopSpeak()">⏹ Стоп</button>
+    <button class="btn-top btn-edit-toggle" id="editToggle" onclick="toggleEdit()">✏️ Фразы</button>
+  </div>
+
+  <!-- НОВОЕ: быстрый ввод -->
+  <div class="quick-input">
+    <input type="text" id="quickInput" placeholder="Напечатайте фразу..." autocomplete="off">
+    <button class="btn-speak-now" onclick="speakQuick()" title="Озвучить введённое (Enter)">▶</button>
+    <button class="btn-add-now" onclick="addQuick()" title="Добавить в список (Shift+Enter)">＋</button>
+  </div>
+
+  <div class="edit-panel" id="editPanel">
+    <div class="backup-row">
+      <button onclick="downloadTxt()">💾 Скачать .txt</button>
+      <button onclick="document.getElementById('fileInput').click()">📂 Открыть .txt</button>
+      <button onclick="copyAll()">📋 Копировать всё</button>
+      <button onclick="pasteAll()">📥 Вставить списком</button>
+    </div>
+    <input type="file" id="fileInput" accept=".txt" style="display:none" onchange="loadTxt(event)">
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+<script>
+  const STORAGE_KEY = 'voice_pad_v2';
+  const LANG_KEY = 'voice_lang_v2';
+
+  const defaultPhrases = [
+    "Здравствуйте! Я не могу говорить.",
+    "Да", "Нет", "Спасибо!",
+    "Сколько это стоит?",
+    "Повторите, пожалуйста.",
+    "Мне нужна помощь.",
+    "Hello! I cannot speak.",
+    "Thank you!"
+  ];
+
+  let phrases = JSON.parse(localStorage.getItem(STORAGE_KEY)) || defaultPhrases;
+  const langSelect = document.getElementById('langSelect');
+  const quickInput = document.getElementById('quickInput');
+  const grid = document.getElementById('grid');
+
+  langSelect.value = localStorage.getItem(LANG_KEY) || 'ru-RU';
+  langSelect.onchange = () => localStorage.setItem(LANG_KEY, langSelect.value);
+
+  function speak(text, btnElement) {
+    if (!text) return;
+    if (!('speechSynthesis' in window)) {
+      alert('Озвучка не поддерживается этим браузером');
+      return;
+    }
+    window.speechSynthesis.cancel();
+    document.querySelectorAll('.speaking').forEach(el => el.classList.remove('speaking'));
+
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = langSelect.value;
+    u.rate = 1.05;
+
+    if (btnElement) {
+      btnElement.classList.add('speaking');
+      u.onend = () => btnElement.classList.remove('speaking');
+      u.onerror = () => btnElement.classList.remove('speaking');
+    }
+    window.speechSynthesis.speak(u);
+  }
+
+  function stopSpeak() {
+    window.speechSynthesis.cancel();
+    document.querySelectorAll('.speaking').forEach(el => el.classList.remove('speaking'));
+  }
+
+  // НОВОЕ: озвучить из поля быстрого ввода
+  function speakQuick() {
+    const text = quickInput.value.trim();
+    if (!text) return;
+    speak(text);
+  }
+
+  // НОВОЕ: добавить из поля быстрого ввода в список
+  function addQuick() {
+    const text = quickInput.value.trim();
+    if (!text) return;
+    phrases.unshift(text);
+    quickInput.value = '';
+    saveAndRender();
+  }
+
+  function toggleEdit() {
+    document.body.classList.toggle('edit-mode');
+    document.getElementById('editPanel').classList.toggle('show');
+    document.getElementById('editToggle').classList.toggle('active');
+  }
+
+  function deletePhrase(index) {
+    phrases.splice(index, 1);
+    saveAndRender();
+  }
+
+  function saveAndRender() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(phrases));
+    render();
+  }
+
+  function render() {
+    grid.innerHTML = '';
+    phrases.forEach((text, index) => {
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const btn = document.createElement('button');
+      btn.className = 'speak-btn';
+      btn.textContent = text;
+      btn.onclick = () => speak(text, btn);
+
+      const del = document.createElement('button');
+      del.className = 'del-btn';
+      del.textContent = '✕';
+      del.onclick = () => deletePhrase(index);
+
+      card.appendChild(btn);
+      card.appendChild(del);
+      grid.appendChild(card);
+    });
+  }
+
+  function downloadTxt() {
+    const content = phrases.join('\n');
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'frazy.txt';
+    document.body.appendChild(a); a.click();
+    document.body.removeChild(a); URL.revokeObjectURL(url);
+  }
+
+  function loadTxt(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const lines = e.target.result.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (lines.length) { phrases = lines; saveAndRender(); }
+    };
+    reader.readAsText(file, 'UTF-8');
+    event.target.value = '';
+  }
+
+  async function copyAll() {
+    const text = phrases.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      alert('Все фразы скопированы в буфер обмена!');
+    } catch (e) {
+      prompt('Скопируйте вручную (Ctrl+C):', text);
+    }
+  }
+
+  function pasteAll() {
+    const input = prompt('Вставьте список фраз (каждая с новой строки):');
+    if (input !== null) {
+      const lines = input.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      if (lines.length) { phrases = lines; saveAndRender(); }
+    }
+  }
+
+  // Enter — озвучить, Shift+Enter — добавить в список
+  quickInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.shiftKey) addQuick(); else speakQuick();
+    }
+  });
+
+  render();
+</script>
+</body>
+</html>
